@@ -1,0 +1,11 @@
+{
+  "ric_id": "blueprint-v1",
+  "policytype_id": "1",
+  "policy_id": "politica-teste-1",
+  "service_id": "teste-manual",
+  "transient": false,
+  "policy_data": {
+    "limite": 50,
+    "ativo": true
+  }
+}

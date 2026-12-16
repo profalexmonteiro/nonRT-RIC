@@ -1,0 +1,11 @@
+{
+  "config": {
+    "ric": [
+      {
+        "name": "blueprint-v1",
+        "baseUrl": "http://10.0.2.15:32080/a1mediator",
+        "managedElementIds": ["gnb_1"]
+      }
+    ]
+  }
+}

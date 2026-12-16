@@ -1,0 +1,15 @@
+{
+  "name": "politica_teste",
+  "description": "Tipo de politica para testes",
+  "policy_type_id": 1,
+  "create_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "limite": { "type": "integer", "minimum": 0, "maximum": 100 },
+      "ativo": { "type": "boolean" }
+    },
+    "required": ["limite"],
+    "additionalProperties": false
+  }
+}

@@ -1,0 +1,9 @@
+# Arquivos de trabalho gerados ao seguir os guias (modelos em examples/)
+/*.json
+
+# Editores e sistema
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
