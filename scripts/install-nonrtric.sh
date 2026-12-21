@@ -150,7 +150,7 @@ escolher_flavour() {
         printf '  %d) %-22s %s\n' "$((i + 1))" "${opcoes[i]}" "$(descricao_flavour "${opcoes[i]}")"
     done
     while true; do
-        read -r -p "Número [Enter = ${DEFAULT_FLAVOUR}]: " resposta || die "nenhum flavour escolhido."
+        read -r -p "Número [Enter = ${DEFAULT_FLAVOUR}]: " resposta < /dev/tty || die "nenhum flavour escolhido."
         if [ -z "${resposta}" ]; then
             FLAVOUR="${DEFAULT_FLAVOUR}"
             return
@@ -187,10 +187,12 @@ git -C "${WORK_DIR}/dep" submodule update --init smo-install/onap_oom
 SCRIPTS="${WORK_DIR}/dep/smo-install/scripts"
 OVERRIDES="${WORK_DIR}/dep/smo-install/helm-override"
 if [ -z "${FLAVOUR}" ]; then
-    if [ -t 0 ]; then
+    if [ -r /dev/tty ]; then
         escolher_flavour
     else
         FLAVOUR="${DEFAULT_FLAVOUR}"
+        echo "Sem terminal interativo; usando flavour padrão: ${DEFAULT_FLAVOUR}."
+        echo "Para escolher, rode com um terminal ou defina FLAVOUR=<nome>."
     fi
 fi
 flavour_valido "${FLAVOUR}" || die "flavour '${FLAVOUR}' não existe ou não é suportado na branch em uso."
@@ -252,4 +254,29 @@ Deploy enviado. Os pods podem levar vários minutos para ficar prontos:
   export KUBECONFIG=${KUBECONFIG}
   kubectl get pods -n nonrtric -w
 EOF
+fi
+
+# ==============================================================================
+# Pós-instalação: o fluxo do it/dep não para quando a CAMADA DE DADOS do ONAP
+# (Kafka / MariaDB Galera / Postgres pgset) não sobe — e sem ela o ONAP entra em
+# CrashLoop e o TEIV (namespace smo) fica em CreateContainerConfigError.
+# Aqui só DETECTAMOS e APONTAMOS o reparo; não instalamos nada (install != repair).
+# Pulado quando não há ONAP (ex.: flavour standalone-nonrtric).
+# ==============================================================================
+FIX_SCRIPT="${FIX_SCRIPT:-${HOME}/fix-onap-datalayer.sh}"
+if kubectl get ns onap >/dev/null 2>&1; then
+    faltando=()
+    kubectl -n onap get kafka onap-strimzi   >/dev/null 2>&1 || faltando+=("Kafka onap-strimzi")
+    kubectl -n onap get sts   mariadb-galera  >/dev/null 2>&1 || faltando+=("MariaDB Galera")
+    kubectl -n onap get svc   tcp-pgset-primary >/dev/null 2>&1 || faltando+=("Postgres (pgset)")
+    if [ "${#faltando[@]}" -gt 0 ]; then
+        step "AVISO: camada de dados do ONAP incompleta"
+        printf '  Ausente: %s\n' "${faltando[*]}"
+        printf '  Isso causa CrashLoop no ONAP e CreateContainerConfigError no TEIV (namespace smo).\n'
+        if [ -x "${FIX_SCRIPT}" ]; then
+            printf '  Para corrigir, rode:  %s\n' "${FIX_SCRIPT}"
+        else
+            printf '  Script de reparo esperado em %s (defina FIX_SCRIPT=<caminho> se estiver em outro lugar).\n' "${FIX_SCRIPT}"
+        fi
+    fi
 fi
