@@ -10,17 +10,22 @@
 # e, em consequência, corrige:
 #   - CrashLoops de policy-clamp / cps-core / sdnc (dependem de Kafka/DB)
 #   - CreateContainerConfigError do TEIV no namespace smo (secrets *-ku ausentes)
+#   - ImagePullBackOff do minio/minio-client no smo (imagens community do MinIO
+#     removidas dos registros públicos em 2025 -> repointa p/ bitnamilegacy)
 #
 # É IDEMPOTENTE: pode rodar de novo com segurança. A única etapa destrutiva
 # (apagar PVC órfão do Galera) só roda com WIPE_STALE=1.
 #
-# Requisitos: helm, kubectl, yq, jq, e acesso sudo (para o chown do hostPath do
-# Kafka). NÃO contém senha — o sudo vai pedir interativamente quando necessário.
+# Requisitos: helm, kubectl, yq, jq, python3, e acesso sudo (para o chown do
+# hostPath do Kafka). NÃO contém senha — o sudo pede interativamente quando precisa.
 #
 # Uso:
 #   ./fix-onap-datalayer.sh                 # aplica tudo (sem wipe destrutivo)
 #   WIPE_STALE=1 ./fix-onap-datalayer.sh    # também apaga PVC órfão do Galera
 #   REACTIVATE=1 ./fix-onap-datalayer.sh    # também reescala p/ 1 os componentes ONAP
+#
+# Variáveis opcionais: MINIO_IMG / MC_IMG (imagens do minio e do mc; default
+# docker.io/bitnamilegacy/minio[-client]:latest).
 # -----------------------------------------------------------------------------
 set -uo pipefail
 
@@ -200,8 +205,53 @@ for d in topology-exposure topology-ingestion focom-to-teiv-adapter ncmp-to-teiv
 done
 
 # ---------------------------------------------------------------------------
+log "5) MINIO (smo): repointar para imagem puxável"
+# O MinIO removeu as imagens community dos registros públicos em 2025 (Docker Hub
+# apagou minio/minio; quay ficou privado). A única puxável é a bitnamilegacy, que
+# traz o MESMO binário upstream. No server usamos command:[minio] para os args do
+# chart (server --console-address :9001 /data/0/) rodarem contra o binário (que
+# está no PATH). Idempotente: só age se ainda não estiver na imagem alvo.
+MINIO_IMG="${MINIO_IMG:-docker.io/bitnamilegacy/minio:latest}"
+MC_IMG="${MC_IMG:-docker.io/bitnamilegacy/minio-client:latest}"
+if $K -n smo get statefulset minio >/dev/null 2>&1; then
+  atual="$($K -n smo get statefulset minio -o jsonpath='{.spec.template.spec.containers[?(@.name=="minio")].image}' 2>/dev/null || true)"
+  if [ "$atual" != "$MINIO_IMG" ]; then
+    $K -n smo patch statefulset minio --type=strategic \
+      -p "{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"minio\",\"image\":\"${MINIO_IMG}\",\"command\":[\"minio\"],\"imagePullPolicy\":\"IfNotPresent\"}]}}}}" >/dev/null 2>&1 \
+      && $K -n smo delete pod minio-0 --ignore-not-found >/dev/null 2>&1 \
+      && echo "  minio -> ${MINIO_IMG} (command: minio)"
+  else
+    echo "  minio já em ${MINIO_IMG}"
+  fi
+  # minio-client é um Pod avulso (sem controller): recria com a imagem nova se preciso.
+  cli="$($K -n smo get pod minio-client -o jsonpath='{.spec.containers[0].image}' 2>/dev/null || true)"
+  if [ -n "$cli" ] && [ "$cli" != "$MC_IMG" ]; then
+    tmp="$(mktemp /tmp/minio-client.XXXXXX.yaml)"
+    if $K -n smo get pod minio-client -o yaml > "$tmp" 2>/dev/null; then
+      python3 -I - "$tmp" "$MC_IMG" <<'PY'
+import sys,yaml
+p,img=sys.argv[1],sys.argv[2]; d=yaml.safe_load(open(p)); d.pop('status',None)
+m=d.get('metadata',{})
+for k in ('uid','resourceVersion','creationTimestamp','generation','managedFields','ownerReferences'): m.pop(k,None)
+sp=d['spec']; sp.pop('nodeName',None)
+for c in sp.get('containers',[]):
+    if 'minio' in c.get('image',''): c['image']=img; c['imagePullPolicy']='IfNotPresent'
+yaml.safe_dump(d,open(p,'w'),default_flow_style=False)
+PY
+      $K -n smo delete pod minio-client --ignore-not-found >/dev/null 2>&1
+      $K -n smo apply -f "$tmp" >/dev/null 2>&1 && echo "  minio-client -> ${MC_IMG}"
+      rm -f "$tmp"
+    fi
+  elif [ "$cli" = "$MC_IMG" ]; then
+    echo "  minio-client já em ${MC_IMG}"
+  fi
+else
+  echo "  (StatefulSet minio não existe neste deploy; pulado)"
+fi
+
+# ---------------------------------------------------------------------------
 if [ "$REACTIVATE" = "1" ]; then
-  log "5) Reativando componentes ONAP escalados a 0"
+  log "6) Reativando componentes ONAP escalados a 0"
   $K -n $NS scale deploy \
      onap-cps-core onap-policy-clamp-ac-a1pms-ppnt onap-policy-clamp-ac-http-ppnt \
      onap-policy-clamp-ac-k8s-ppnt onap-policy-clamp-ac-kserve-ppnt \
@@ -213,8 +263,12 @@ fi
 # ---------------------------------------------------------------------------
 log "RESUMO"
 echo "onap:"; $K -n $NS get pods --no-headers 2>/dev/null | awk '{print $3}' | sort | uniq -c
-echo "smo TEIV:"; $K -n smo get pods 2>/dev/null | grep -iE "teiv|topology" || true
+echo "smo TEIV:";  $K -n smo get pods 2>/dev/null | grep -iE "teiv|topology" || true
+echo "smo minio:"; $K -n smo get pods 2>/dev/null | grep -iE "minio" || true
 echo
-echo "Pendências conhecidas NÃO tratadas por este script:"
-echo "  - minio/ranpm (smo): ImagePullBackOff — imagens community do MinIO removidas upstream."
-echo "  - kubectl logs/exec quebrado: cert do kubelet p/ IP antigo. Fix: sudo microk8s refresh-certs -e server.crt"
+echo "Observações:"
+echo "  - minio foi repointado para bitnamilegacy (patch AO VIVO, não persistido no chart;"
+echo "    um 'helm upgrade oran-smo' reverte). Console web: svc minio-web (NodePort 32293)."
+echo "  - kubectl logs/exec: se quebrar com cert do kubelet p/ IP antigo, NÃO basta"
+echo "    'microk8s refresh-certs -e server.crt' (não cobre kubelet.crt). É preciso"
+echo "    regenerar o kubelet.crt com a CA atual e reiniciar o kubelite."
