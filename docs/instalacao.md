@@ -32,6 +32,8 @@ As opções são variáveis de ambiente:
 | `FLAVOUR` | *(pergunta)* | Perfil de instalação. Se definido, o script não pergunta |
 | `MODE` | `release` | Charts estáveis (`release`) ou em desenvolvimento (`snapshot`) |
 | `K8S_CHANNEL` | `1.32/stable` | Versão do Kubernetes |
+| `DNS_SERVER` | *(DNS da VM)* | IPv4 do servidor DNS usado pelos pods. Veja [quando usar](solucao-de-problemas.md#pods-não-resolvem-nomes-externos) |
+| `REINSTALAR` | `nao` | Com `sim`, reaplica a instalação sem perguntar, se já houver uma |
 
 Exemplo:
 
@@ -42,6 +44,12 @@ FLAVOUR=standalone-nonrtric MODE=snapshot ./scripts/install-nonrtric.sh
 Sem um terminal interativo (em automações, por exemplo), o script usa `standalone-nonrtric`.
 
 `BRANCH` só tem efeito no primeiro download, e `K8S_CHANNEL`, só quando MicroK8s ou `kubectl` ainda não estão instalados.
+
+### Se já estiver instalado
+
+Antes de alterar qualquer coisa, o script procura uma instalação anterior. Se encontrar, mostra as releases do Helm e os pods que não estão prontos e pergunta se deve reaplicar por cima. Enter mantém tudo como está. Sem terminal interativo, ele para sem alterar nada: o código de saída é `0` se tudo estiver pronto e `1` se a instalação estiver incompleta.
+
+Para trocar de flavour, [remova](#remover) a instalação atual antes: reaplicar por cima pode deixar componentes do flavour anterior.
 
 ## Componentes instalados
 
